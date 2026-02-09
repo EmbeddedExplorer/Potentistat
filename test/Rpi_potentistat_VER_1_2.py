@@ -260,7 +260,9 @@ class PotentiostatGUI:
         ttk.Button(button_frame, text="Stop Waveform", command=self.stop_waveform).pack(fill=tk.X, pady=2)
         ttk.Button(button_frame, text="Save Plot", command=self.save_plot).pack(fill=tk.X, pady=2)
         ttk.Button(button_frame, text="Reset Data", command=self.reset_plot_data).pack(fill=tk.X, pady=2)
-        ttk.Button(button_frame, text="Save Data to CSV", command=self.save_data_to_csv).pack(fill=tk.X, pady=2)
+        # keep a reference to the save button so we can disable it during save
+        self.save_csv_button = ttk.Button(button_frame, text="Save Data to CSV", command=self.save_data_to_csv)
+        self.save_csv_button.pack(fill=tk.X, pady=2)
 
         self.status_label = ttk.Label(self.left_panel, text="Ready - Connect to Arduino to begin", font=('Arial',9), foreground="blue")
         self.status_label.pack(side=tk.BOTTOM, fill=tk.X, pady=(12,0))
@@ -407,22 +409,50 @@ class PotentiostatGUI:
                 messagebox.showwarning("Warning", "No data to save.")
                 return
             snapshot = list(data)  # copy to avoid race
+        # disable the save button to prevent repeated clicks
+        try:
+            self.save_csv_button.config(state='disabled')
+        except Exception:
+            pass
 
+        # log initiation
+        self.append_console(f"Initiating CSV save of {len(snapshot)} rows...")
         def thread_save():
             try:
+                # debug log file to trace save progress (helps when UI appears to hang)
+                debug_log = os.path.join(DATA_DIR, "save_debug.log")
+                def _dbg(msg):
+                    try:
+                        with open(debug_log, "a", encoding="utf-8") as _df:
+                            _df.write(f"{datetime.now().isoformat()} - {msg}\n")
+                    except Exception:
+                        pass
+                _dbg("thread_save started")
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                 fname = os.path.join(DATA_DIR, f"measured_data_{ts}.csv")
+                _dbg(f"creating directory: {os.path.dirname(fname)}")
                 os.makedirs(os.path.dirname(fname), exist_ok=True)
+                _dbg(f"opening file: {fname}")
                 with open(fname, "w", newline="", encoding="utf-8") as f:
                     writer = csv.writer(f)
+                    _dbg("writing header")
                     writer.writerow(["Measured Voltage (V)", "Current (A)"])
+                    _dbg(f"writing {len(snapshot)} rows")
                     writer.writerows(snapshot)
+                    _dbg("write complete")
+                # schedule UI updates on main thread
                 self.root.after(0, lambda: messagebox.showinfo("Saved", f"Data saved to:\n{fname}"))
                 self.root.after(0, lambda: self.status_label.config(text=f"Data saved at {ts}"))
-                self.append_console(f"Saved CSV: {fname}")
+                # schedule console append on main thread (Tk is not thread-safe)
+                self.root.after(0, lambda: self.append_console(f"Saved CSV: {fname}"))
+                # re-enable save button
+                self.root.after(0, lambda: self.save_csv_button.config(state='normal'))
             except Exception as e:
+                _dbg(f"exception: {e}")
+                # schedule error UI + re-enable save button
                 self.root.after(0, lambda: messagebox.showerror("Error", f"Failed to save data: {e}"))
-                self.append_console(f"[ERROR] Failed to save CSV: {e}")
+                self.root.after(0, lambda: self.append_console(f"[ERROR] Failed to save CSV: {e}"))
+                self.root.after(0, lambda: self.save_csv_button.config(state='normal'))
 
         threading.Thread(target=thread_save, daemon=True).start()
 
